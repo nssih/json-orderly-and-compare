@@ -5,7 +5,7 @@
 
     <name>JSON Orderly: Sort, Diff, Compare and Formatter</name>
 
-    <vendor email="296222957@qq.com" url="http://www.example.com">fz</vendor>
+    <vendor email="296222957@qq.com" url="https://github.com/nssih/json-orderly-and-compare">fz</vendor>
 
     <description><![CDATA[
         <p><b>JSON Orderly</b> &mdash; an all-in-one IntelliJ IDEA plugin for sorting, comparing, formatting, and viewing JSON data. Deep sort JSON by keys, diff two JSON structures side by side, and pretty-print with syntax highlighting.</p>

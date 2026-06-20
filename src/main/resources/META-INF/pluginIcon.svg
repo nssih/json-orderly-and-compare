@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a2332"/>
+      <stop offset="100%" stop-color="#2d3f54"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4A90D9"/>
+      <stop offset="100%" stop-color="#357ABD"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5CB85C"/>
+      <stop offset="100%" stop-color="#449D44"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="80" height="80" rx="16" fill="url(#bg)"/>
+
+  <rect x="6" y="14" width="34" height="52" rx="4" fill="url(#blue)" opacity="0.95"/>
+  <text x="11" y="28" font-family="monospace" font-size="11" fill="#fff" font-weight="bold">{</text>
+  <rect x="13" y="32" width="22" height="3" rx="1.5" fill="rgba(255,255,255,0.6)"/>
+  <rect x="13" y="39" width="22" height="3" rx="1.5" fill="#FF6B6B"/>
+  <rect x="13" y="46" width="18" height="3" rx="1.5" fill="rgba(255,255,255,0.6)"/>
+  <rect x="13" y="53" width="22" height="3" rx="1.5" fill="#FFD93D"/>
+  <text x="11" y="63" font-family="monospace" font-size="11" fill="#fff" font-weight="bold">}</text>
+
+  <rect x="40" y="14" width="34" height="52" rx="4" fill="url(#green)" opacity="0.95"/>
+  <text x="45" y="28" font-family="monospace" font-size="11" fill="#fff" font-weight="bold">{</text>
+  <rect x="47" y="32" width="22" height="3" rx="1.5" fill="rgba(255,255,255,0.6)"/>
+  <rect x="47" y="39" width="16" height="3" rx="1.5" fill="#51CF66"/>
+  <rect x="47" y="46" width="18" height="3" rx="1.5" fill="rgba(255,255,255,0.6)"/>
+  <rect x="47" y="53" width="22" height="3" rx="1.5" fill="#FFD93D"/>
+  <text x="45" y="63" font-family="monospace" font-size="11" fill="#fff" font-weight="bold">}</text>
+
+  <circle cx="40" cy="40" r="9" fill="#FF8C00" stroke="#1a2332" stroke-width="2"/>
+  <text x="40" y="44" font-family="sans-serif" font-size="12" fill="#fff" text-anchor="middle" font-weight="bold">⇄</text>
+</svg>

@@ -1,0 +1,125 @@
+<!-- Plugin Configuration File. Read more: https://plugins.jetbrains.com/docs/intellij/plugin-configuration-file.html -->
+<idea-plugin>
+    <!-- Unique identifier of the plugin. It cannot be changed between the plugin versions. -->
+    <id>com.json.tool.json-orderly-and-compare</id>
+
+    <name>JSON Orderly: Sort, Diff, Compare and Formatter</name>
+
+    <vendor email="296222957@qq.com" url="http://www.example.com">fz</vendor>
+
+    <description><![CDATA[
+        <p><b>JSON Orderly</b> &mdash; an all-in-one IntelliJ IDEA plugin for sorting, comparing, formatting, and viewing JSON data. Deep sort JSON by keys, diff two JSON structures side by side, and pretty-print with syntax highlighting.</p>
+
+        <h3>JSON Formatter and Beautifier</h3>
+        <ul>
+            <li><b>Pretty Print</b> &mdash; Paste messy or minified JSON and get clean, indented, human-readable output</li>
+            <li><b>Deep Key Sorting</b> &mdash; Recursively sorts all object keys at every nesting level, including objects inside arrays</li>
+            <li><b>Value Integrity</b> &mdash; All original values (numbers, strings, booleans) are strictly preserved without any transformation</li>
+            <li><b>Lenient JSON Parser</b> &mdash; Handles trailing commas, single-quoted strings, unquoted keys, and comments (<code>//</code> and <code>/* */</code>)</li>
+        </ul>
+
+        <h3>JSON Diff and Compare</h3>
+        <ul>
+            <li><b>Side-by-Side Comparison</b> &mdash; Compare two JSON structures and identify all structural differences</li>
+            <li><b>Color-Coded Diff Table</b> &mdash; Red for value changed, purple for only in JSON 1, teal for only in JSON 2</li>
+            <li><b>Three Diff Types</b> &mdash; Value changed, removed (only in JSON 1), and added (only in JSON 2)</li>
+        </ul>
+
+        <h3>Navigation and Productivity</h3>
+        <ul>
+            <li><b>Click-to-Locate</b> &mdash; Double-click any key or value in the diff table to jump directly to its position in the JSON text</li>
+            <li><b>Search and Highlight</b> &mdash; Built-in case-insensitive search with match highlighting and keyboard navigation</li>
+            <li><b>Line Numbers</b> &mdash; Line numbers displayed alongside JSON input areas</li>
+            <li><b>Copy Support</b> &mdash; Right-click to copy cell values from the diff table or text selections</li>
+            <li><b>Memory Safety</b> &mdash; Pre-checks available memory before processing large JSON inputs</li>
+        </ul>
+
+        <h3>How It Works</h3>
+        <ol>
+            <li>Open the <b>JSON Compare</b> tool window from the right sidebar</li>
+            <li>Paste or type JSON into both input areas</li>
+            <li>Click <b>Start Compare</b></li>
+            <li>Both JSONs are deep-sorted by keys, pretty-printed, and compared</li>
+            <li>Review differences in the color-coded diff table</li>
+            <li>Double-click any key or value to locate it in the JSON text</li>
+        </ol>
+
+        <h3>Ideal For</h3>
+        <ul>
+            <li>Comparing API responses before and after code changes</li>
+            <li>Verifying JSON structure after refactoring or migration</li>
+            <li>Identifying missing or extra fields between environments</li>
+            <li>Sorting and formatting unordered JSON for readability</li>
+            <li>Debugging configuration file differences</li>
+        </ul>
+
+        <p>This plugin is <b>fully self-contained</b> with a built-in JSON parser &mdash; no external libraries required.</p>
+
+        <p>Compatible with all IntelliJ Platform IDEs: IntelliJ IDEA, PyCharm, WebStorm, GoLand, Rider, CLion, RubyMine, PhpStorm, Android Studio, and more.</p>
+
+        <hr/>
+
+        <p><b>JSON Orderly</b> &mdash; 一款集排序、对比、格式化、查看于一体的 IntelliJ IDEA JSON 插件。支持按 key 深度排序、并排 diff 对比、美化输出。</p>
+
+        <h3>JSON 格式化与美化</h3>
+        <ul>
+            <li><b>美化输出</b> &mdash; 粘贴混乱或压缩的 JSON，获得整洁的缩进格式</li>
+            <li><b>深度 Key 排序</b> &mdash; 递归排序所有层级的对象 key，包括数组内的对象</li>
+            <li><b>值完整性</b> &mdash; 所有原始值（数字、字符串、布尔值）严格保留，不做任何变换</li>
+            <li><b>宽松解析器</b> &mdash; 支持尾部逗号、单引号字符串、无引号 key 和注释（<code>//</code> 和 <code>/* */</code>）</li>
+        </ul>
+
+        <h3>JSON 对比与 Diff</h3>
+        <ul>
+            <li><b>并排对比</b> &mdash; 对比两个 JSON 结构，发现所有差异</li>
+            <li><b>色彩编码差异表</b> &mdash; 红色表示值变更，紫色表示仅在 JSON 1 中，青色表示仅在 JSON 2 中</li>
+            <li><b>三种差异类型</b> &mdash; 值变更、已删除（仅在 JSON 1）、已新增（仅在 JSON 2）</li>
+        </ul>
+
+        <h3>导航与效率</h3>
+        <ul>
+            <li><b>双击定位</b> &mdash; 双击差异表中的任意 key 或 value，直接跳转到 JSON 文本中的对应位置</li>
+            <li><b>搜索高亮</b> &mdash; 内置不区分大小写的搜索，支持匹配高亮和键盘导航</li>
+            <li><b>行号显示</b> &mdash; JSON 输入区域旁显示行号</li>
+            <li><b>复制支持</b> &mdash; 右键复制差异表中的单元格值或文本选区</li>
+            <li><b>内存安全</b> &mdash; 处理大型 JSON 前预检可用内存</li>
+        </ul>
+
+        <h3>使用方法</h3>
+        <ol>
+            <li>从右侧边栏打开 <b>JSON Compare</b> 工具窗口</li>
+            <li>将 JSON 粘贴到两个输入框中</li>
+            <li>点击 <b>Start Compare</b></li>
+            <li>两个 JSON 会被深度排序、美化输出并进行对比</li>
+            <li>在色彩编码的差异表中查看差异</li>
+            <li>双击任意 key 或 value 跳转到 JSON 文本中的对应位置</li>
+        </ol>
+
+        <h3>适用场景</h3>
+        <ul>
+            <li>对比代码修改前后的 API 响应</li>
+            <li>重构或迁移后验证 JSON 结构</li>
+            <li>识别不同环境间缺失或多余的字段</li>
+            <li>对无序 JSON 进行排序和格式化以提升可读性</li>
+            <li>调试配置文件差异</li>
+        </ul>
+
+        <p>本插件<b>完全自包含</b>，内置 JSON 解析器，无需任何外部库。</p>
+
+        <p>兼容所有 IntelliJ 平台 IDE：IntelliJ IDEA、PyCharm、WebStorm、GoLand、Rider、CLion、RubyMine、PhpStorm、Android Studio 等。</p>
+        ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <resource-bundle>messages.MyMessageBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="MyToolWindow" factoryClass="com.json.tool.MyToolWindowFactory"
+                    anchor="right"
+                    icon="META-INF/pluginIcon.svg"/>
+        <notificationGroup id="JsonCompare" displayType="BALLOON" bundle="messages.MyMessageBundle"
+                           key="notification.group.json.compare"/>
+        <postStartupActivity implementation="com.json.tool.MyToolWindowFactory$HideOnStartup"/>
+    </extensions>
+
+</idea-plugin>

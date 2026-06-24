@@ -112,7 +112,6 @@
     <depends>com.intellij.modules.platform</depends>
 
     <idea-version since-build="203" />
-
     <resource-bundle>messages.MyMessageBundle</resource-bundle>
 
     <extensions defaultExtensionNs="com.intellij">

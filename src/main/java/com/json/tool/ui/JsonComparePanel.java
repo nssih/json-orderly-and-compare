@@ -1,10 +1,12 @@
 package com.json.tool.ui;
 
 import com.json.tool.json.*;
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.Disposer;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBScrollPane;
@@ -23,8 +25,11 @@ import javax.swing.text.Highlighter;
 import java.awt.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
-public class JsonComparePanel extends JPanel {
+public class JsonComparePanel extends JPanel implements Disposable {
 
     private final Project project;
     private final SearchableTextPanel jsonInput1 = new SearchableTextPanel();
@@ -37,6 +42,18 @@ public class JsonComparePanel extends JPanel {
     private final JsonSortService sortService = new JsonSortService();
     private final JsonCompareService compareService = new JsonCompareService();
     private volatile boolean taskCancelled = false;
+
+    private final ExecutorService highlightExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "lcs-highlight-worker");
+        t.setDaemon(true);
+        return t;
+    });
+
+    // Incremented each time applyDiffHighlights() is called; async tasks check this to discard stale results
+    private final AtomicLong highlightGeneration = new AtomicLong(0);
+
+    // Max product of two value lengths for LCS; beyond this fall back to full-value highlight
+    private static final long MAX_LCS_CELLS = 4_000_000L;
 
     public JsonComparePanel(@NotNull Project project) {
         this.project = project;
@@ -54,6 +71,12 @@ public class JsonComparePanel extends JPanel {
 
         add(mainSplit, BorderLayout.CENTER);
         initButtonListeners();
+        Disposer.register(project, this);
+    }
+
+    @Override
+    public void dispose() {
+        highlightExecutor.shutdownNow();
     }
 
     private JPanel buildLeftPanel() {
@@ -142,11 +165,10 @@ public class JsonComparePanel extends JPanel {
                     if (col == 0) {
                         String path = (String) table.getValueAt(row, 0);
                         String type = (String) table.getValueAt(row, 1);
-                        String key = extractLastKey(path);
                         if ("Only in JSON 2".equals(type)) {
-                            locateKey(jsonInput2.getTextArea(), key);
+                            locateKey(jsonInput2.getTextArea(), path);
                         } else {
-                            locateKey(jsonInput1.getTextArea(), key);
+                            locateKey(jsonInput1.getTextArea(), path);
                         }
                     } else if (col == 2) {
                         String path = (String) table.getValueAt(row, 0);
@@ -172,15 +194,186 @@ public class JsonComparePanel extends JPanel {
         return (bracketIdx >= 0) ? segment.substring(0, bracketIdx) : segment;
     }
 
-    private void locateKey(JTextArea textArea, String key) {
-        if (key.isEmpty()) return;
+    /**
+     * Resolves a full dot-notation path (e.g. "a.b.items[2].name") in the formatted JSON text
+     * and returns the character offset just after the colon+space of the final key,
+     * i.e. the start of the value region on that line.
+     * Returns -1 if the path cannot be resolved.
+     */
+    private static int resolvePathOffset(String content, String path) {
+        if (path == null || path.isEmpty()) return -1;
+
+        List<String> segments = splitPath(path);
+        if (segments.isEmpty()) return -1;
+
+        int searchFrom = 0;
+
+        for (int si = 0; si < segments.size(); si++) {
+            String seg = segments.get(si);
+            boolean isLast = (si == segments.size() - 1);
+
+            if (seg.startsWith("[")) {
+                // Array index: advance searchFrom to the start of the idx-th element
+                int idx = Integer.parseInt(seg.substring(1, seg.length() - 1));
+                // Find the '[' of this array starting from searchFrom
+                int arrayOpen = content.indexOf('[', searchFrom);
+                if (arrayOpen < 0) return -1;
+                int p = arrayOpen + 1;
+                // Skip leading whitespace
+                while (p < content.length() && isWhitespace(content.charAt(p))) p++;
+                // Skip idx elements
+                for (int count = 0; count < idx; count++) {
+                    if (p >= content.length() || content.charAt(p) == ']') return -1;
+                    p = skipElement(content, p);
+                    // Skip comma and whitespace between elements
+                    while (p < content.length() && (content.charAt(p) == ',' || isWhitespace(content.charAt(p)))) p++;
+                }
+                if (p >= content.length() || content.charAt(p) == ']') return -1;
+                searchFrom = p;
+            } else {
+                // Object key segment — search within the block starting at searchFrom
+                String keyToken = "\"" + seg + "\"";
+                // Determine the end boundary of the current block so we don't escape it
+                int blockEnd = findBlockEnd(content, searchFrom);
+                int keyPos = content.indexOf(keyToken, searchFrom);
+                if (keyPos < 0 || keyPos >= blockEnd) return -1;
+
+                int colonPos = content.indexOf(':', keyPos + keyToken.length());
+                if (colonPos < 0 || colonPos >= blockEnd) return -1;
+
+                int valueStart = colonPos + 1;
+                while (valueStart < content.length() && content.charAt(valueStart) == ' ') valueStart++;
+
+                if (isLast) {
+                    return valueStart;
+                } else {
+                    // Advance searchFrom into the value for the next segment
+                    searchFrom = valueStart;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isWhitespace(char c) {
+        return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+    }
+
+    /**
+     * Returns the position just past the closing brace/bracket of the block that
+     * contains {@code pos}, or {@code content.length()} if pos is not inside a block.
+     */
+    private static int findBlockEnd(String content, int pos) {
+        // Walk backwards to find the opening { or [ that contains pos
+        int depth = 0;
+        for (int i = pos - 1; i >= 0; i--) {
+            char c = content.charAt(i);
+            if (c == '}' || c == ']') depth++;
+            else if (c == '{' || c == '[') {
+                if (depth == 0) return skipBlock(content, i, c, c == '{' ? '}' : ']');
+                depth--;
+            }
+        }
+        return content.length();
+    }
+
+    /** Splits "a.b[0].c[1].d" into ["a", "b", "[0]", "c", "[1]", "d"]. */
+    private static List<String> splitPath(String path) {
+        List<String> result = new ArrayList<>();
+        int i = 0;
+        while (i < path.length()) {
+            if (path.charAt(i) == '[') {
+                int close = path.indexOf(']', i);
+                if (close < 0) break;
+                result.add(path.substring(i, close + 1));
+                i = close + 1;
+                if (i < path.length() && path.charAt(i) == '.') i++;
+            } else {
+                int dot = path.indexOf('.', i);
+                int bracket = path.indexOf('[', i);
+                int end;
+                if (dot < 0 && bracket < 0) end = path.length();
+                else if (dot < 0) end = bracket;
+                else if (bracket < 0) end = dot;
+                else end = Math.min(dot, bracket);
+                result.add(path.substring(i, end));
+                i = end;
+                if (i < path.length() && path.charAt(i) == '.') i++;
+            }
+        }
+        return result;
+    }
+
+    /** Returns the position just past the end of the JSON element starting at {@code pos}. */
+    private static int skipElement(String content, int pos) {
+        if (pos >= content.length()) return pos;
+        char c = content.charAt(pos);
+        if (c == '{') return skipBlock(content, pos, '{', '}');
+        if (c == '[') return skipBlock(content, pos, '[', ']');
+        if (c == '"') {
+            int p = pos + 1;
+            while (p < content.length()) {
+                char ch = content.charAt(p);
+                if (ch == '\\') { p += 2; continue; }
+                if (ch == '"') return p + 1;
+                p++;
+            }
+            return p;
+        }
+        // number / bool / null — scan until delimiter
+        int p = pos;
+        while (p < content.length()) {
+            char ch = content.charAt(p);
+            if (ch == ',' || ch == ']' || ch == '}' || ch == '\n') break;
+            p++;
+        }
+        return p;
+    }
+
+    private static int skipBlock(String content, int pos, char open, char close) {
+        int depth = 0;
+        int p = pos;
+        boolean inString = false;
+        while (p < content.length()) {
+            char c = content.charAt(p);
+            if (inString) {
+                if (c == '\\') { p += 2; continue; }
+                if (c == '"') inString = false;
+            } else {
+                if (c == '"') inString = true;
+                else if (c == open) depth++;
+                else if (c == close) { depth--; if (depth == 0) return p + 1; }
+            }
+            p++;
+        }
+        return p;
+    }
+
+    private void locateKey(JTextArea textArea, String path) {
+        if (path == null || path.isEmpty()) return;
         String content = textArea.getText();
-        String searchFor = "\"" + key + "\"";
-        int pos = content.indexOf(searchFor);
-        if (pos >= 0) {
-            textArea.requestFocusInWindow();
-            textArea.setCaretPosition(pos);
-            textArea.moveCaretPosition(pos + searchFor.length());
+        if (content.isEmpty()) return;
+
+        int valueStart = resolvePathOffset(content, path);
+        if (valueStart < 0) {
+            // Fallback: search by last key only
+            String key = extractLastKey(path);
+            if (key.isEmpty()) return;
+            String keyToken = "\"" + key + "\"";
+            int pos = content.indexOf(keyToken);
+            if (pos < 0) return;
+            scrollAndSelect(textArea, pos, pos + keyToken.length());
+            return;
+        }
+
+        // Highlight the key token before the colon
+        String key = extractLastKey(path);
+        String keyToken = "\"" + key + "\"";
+        int keyEnd = content.lastIndexOf(keyToken, valueStart);
+        if (keyEnd >= 0) {
+            scrollAndSelect(textArea, keyEnd, keyEnd + keyToken.length());
+        } else {
+            scrollAndSelect(textArea, valueStart, valueStart);
         }
     }
 
@@ -189,7 +382,6 @@ public class JsonComparePanel extends JPanel {
         String content = textArea.getText();
         if (content.isEmpty()) return;
 
-        String key = extractLastKey(path);
         String searchFor;
         if (value.startsWith("\"") && value.endsWith("\"") && value.length() >= 2) {
             String innerValue = value.substring(1, value.length() - 1);
@@ -198,9 +390,15 @@ public class JsonComparePanel extends JPanel {
             searchFor = value;
         }
 
-        int valuePos = -1;
-        int valueEnd = -1;
+        int valueStart = resolvePathOffset(content, path);
+        if (valueStart >= 0 && content.startsWith(searchFor, valueStart)) {
+            scrollAndSelect(textArea, valueStart, valueStart + searchFor.length());
+            return;
+        }
 
+        // Fallback: key-assisted search
+        String key = extractLastKey(path);
+        int foundPos = -1, foundEnd = -1;
         if (!key.isEmpty()) {
             String keySearch = "\"" + key + "\"";
             int keyPos = content.indexOf(keySearch);
@@ -211,26 +409,33 @@ public class JsonComparePanel extends JPanel {
                     if (lineEnd < 0) lineEnd = content.length();
                     int found = content.indexOf(searchFor, colonPos + 1);
                     if (found >= 0 && found < lineEnd) {
-                        valuePos = found;
-                        valueEnd = found + searchFor.length();
+                        foundPos = found;
+                        foundEnd = found + searchFor.length();
                         break;
                     }
                 }
                 keyPos = content.indexOf(keySearch, keyPos + 1);
             }
         }
-
-        if (valuePos < 0) {
-            valuePos = content.indexOf(searchFor);
-            if (valuePos >= 0) {
-                valueEnd = valuePos + searchFor.length();
-            }
+        if (foundPos < 0) {
+            foundPos = content.indexOf(searchFor);
+            if (foundPos >= 0) foundEnd = foundPos + searchFor.length();
         }
+        if (foundPos >= 0) {
+            scrollAndSelect(textArea, foundPos, foundEnd);
+        }
+    }
 
-        if (valuePos >= 0) {
+    /**
+     * Selects [start, end) in the text area and scrolls to make the selection visible,
+     * without stealing keyboard focus from the currently focused component.
+     */
+    private static void scrollAndSelect(JTextArea textArea, int start, int end) {
+        try {
             textArea.requestFocusInWindow();
-            textArea.setCaretPosition(valuePos);
-            textArea.moveCaretPosition(valueEnd);
+            textArea.setCaretPosition(start);
+            if (end > start) textArea.moveCaretPosition(end);
+        } catch (IllegalArgumentException ignored) {
         }
     }
 
@@ -271,6 +476,9 @@ public class JsonComparePanel extends JPanel {
         compareButton.addActionListener(e -> startCompare());
         clearButton.addActionListener(e -> {
             taskCancelled = true;
+            highlightGeneration.incrementAndGet();
+            jsonInput1.clearDiffHighlights();
+            jsonInput2.clearDiffHighlights();
             jsonInput1.getTextArea().setText("");
             jsonInput2.getTextArea().setText("");
             jsonInput1.clearSearch();
@@ -359,11 +567,14 @@ public class JsonComparePanel extends JPanel {
                     if (errorMessage != null) {
                         NotificationHelper.error(project, errorMessage);
                     } else if (diffs != null) {
+                        jsonInput1.clearDiffHighlights();
+                        jsonInput2.clearDiffHighlights();
                         jsonInput1.getTextArea().setText(formatted1);
                         jsonInput2.getTextArea().setText(formatted2);
                         jsonInput1.clearSearch();
                         jsonInput2.clearSearch();
                         updateResults(diffs);
+                        applyDiffHighlights(diffs, formatted1, formatted2);
                         if (diffs.isEmpty()) {
                             NotificationHelper.info(project, "Both JSONs are identical after sorting!");
                         }
@@ -420,6 +631,101 @@ public class JsonComparePanel extends JPanel {
         }
     }
 
+    private void applyDiffHighlights(List<JsonDiffItem> diffs, String text1, String text2) {
+        // Clear immediately on EDT and stamp this generation before handing off to background
+        jsonInput1.clearDiffHighlights();
+        jsonInput2.clearDiffHighlights();
+        final long generation = highlightGeneration.incrementAndGet();
+
+        highlightExecutor.submit(() -> {
+            List<int[]> ranges1 = new ArrayList<>();
+            List<int[]> ranges2 = new ArrayList<>();
+
+            for (JsonDiffItem diff : diffs) {
+                if (diff.getType() != DiffType.MODIFIED) continue;
+
+                String path = diff.getPath();
+                String v1 = diff.getValue1() != null ? diff.getValue1() : "";
+                String v2 = diff.getValue2() != null ? diff.getValue2() : "";
+
+                if (!v1.isEmpty()) {
+                    int valueStart = resolvePathOffset(text1, path);
+                    if (valueStart >= 0) collectDiffRanges(v1, v2, valueStart, ranges1);
+                }
+                if (!v2.isEmpty()) {
+                    int valueStart = resolvePathOffset(text2, path);
+                    if (valueStart >= 0) collectDiffRanges(v2, v1, valueStart, ranges2);
+                }
+            }
+
+            SwingUtilities.invokeLater(() -> {
+                // Discard result if a newer compare has already started
+                if (highlightGeneration.get() != generation) return;
+                jsonInput1.applyDiffHighlights(ranges1);
+                jsonInput2.applyDiffHighlights(ranges2);
+            });
+        });
+    }
+
+    /**
+     * Computes which characters in {@code text} differ from {@code other} using LCS,
+     * then converts the changed character positions (offset by {@code baseOffset}) into
+     * highlight ranges and appends them to {@code out}.
+     * Falls back to a single range covering the whole value when strings are too large for LCS.
+     */
+    private static void collectDiffRanges(String text, String other, int baseOffset, List<int[]> out) {
+        if ((long) text.length() * other.length() > MAX_LCS_CELLS) {
+            out.add(new int[]{baseOffset, baseOffset + text.length()});
+            return;
+        }
+
+        boolean[] matched = lcsMatch(text, other);
+
+        int i = 0;
+        while (i < matched.length) {
+            if (!matched[i]) {
+                int start = i;
+                while (i < matched.length && !matched[i]) i++;
+                // baseOffset + i is guaranteed <= baseOffset + text.length() since i <= matched.length == text.length()
+                out.add(new int[]{baseOffset + start, baseOffset + i});
+            } else {
+                i++;
+            }
+        }
+    }
+
+    private static boolean[] lcsMatch(String a, String b) {
+        int m = a.length(), n = b.length();
+        int[][] dp = new int[m + 1][n + 1];
+        for (int i = 1; i <= m; i++) {
+            for (int j = 1; j <= n; j++) {
+                if (a.charAt(i - 1) == b.charAt(j - 1)) {
+                    dp[i][j] = dp[i - 1][j - 1] + 1;
+                } else {
+                    dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+                }
+            }
+        }
+        boolean[] matched = new boolean[m];
+        int i = m, j = n;
+        while (i > 0 && j > 0) {
+            if (a.charAt(i - 1) == b.charAt(j - 1)) {
+                matched[i - 1] = true;
+                i--; j--;
+            } else if (dp[i - 1][j] >= dp[i][j - 1]) {
+                i--;
+            } else {
+                j--;
+            }
+        }
+        return matched;
+    }
+
+    /**
+     * Finds the start/end offsets of {@code value} in {@code text} by first locating
+     * the key, then confirming the value appears after the colon on the same line.
+     * Returns {start, end} or null if not found.
+     */
     private boolean checkMemory(long inputSize) {
         Runtime runtime = Runtime.getRuntime();
         long maxMemory = runtime.maxMemory();
@@ -462,12 +768,20 @@ public class JsonComparePanel extends JPanel {
         private final List<Integer> matchPositions = new ArrayList<>();
         private int currentMatch = -1;
 
+        // Search highlight tags — managed separately from diff highlights
+        private final List<Object> searchHighlightTags = new ArrayList<>();
+        // Diff highlight tags — survive clearSearch(), cleared only by clearDiffHighlights()
+        private final List<Object> diffHighlightTags = new ArrayList<>();
+
         private static final Highlighter.HighlightPainter HIGHLIGHT_PAINTER =
                 new DefaultHighlighter.DefaultHighlightPainter(
                         new JBColor(new Color(255, 235, 59), new Color(120, 120, 0)));
         private static final Highlighter.HighlightPainter CURRENT_PAINTER =
                 new DefaultHighlighter.DefaultHighlightPainter(
                         new JBColor(new Color(255, 152, 0), new Color(200, 100, 0)));
+        private static final Highlighter.HighlightPainter DIFF_PAINTER =
+                new DefaultHighlighter.DefaultHighlightPainter(
+                        new JBColor(new Color(0xFF, 0xC1, 0xC8), new Color(0x7A, 0x20, 0x20)));
 
         SearchableTextPanel() {
             setLayout(new BorderLayout());
@@ -554,7 +868,7 @@ public class JsonComparePanel extends JPanel {
         }
 
         private void performSearch() {
-            textArea.getHighlighter().removeAllHighlights();
+            removeSearchHighlights();
             matchPositions.clear();
             currentMatch = -1;
 
@@ -569,7 +883,8 @@ public class JsonComparePanel extends JPanel {
             int index = 0;
             while ((index = content.indexOf(lowerQuery, index)) >= 0) {
                 try {
-                    textArea.getHighlighter().addHighlight(index, index + query.length(), HIGHLIGHT_PAINTER);
+                    Object tag = textArea.getHighlighter().addHighlight(index, index + query.length(), HIGHLIGHT_PAINTER);
+                    searchHighlightTags.add(tag);
                 } catch (BadLocationException ignored) {
                 }
                 matchPositions.add(index);
@@ -600,7 +915,7 @@ public class JsonComparePanel extends JPanel {
         private void highlightCurrentMatch(boolean scrollToMatch) {
             if (currentMatch < 0 || currentMatch >= matchPositions.size()) return;
 
-            textArea.getHighlighter().removeAllHighlights();
+            removeSearchHighlights();
             String query = searchField.getText();
             String content = textArea.getText().toLowerCase();
             String lowerQuery = query.toLowerCase();
@@ -609,7 +924,8 @@ public class JsonComparePanel extends JPanel {
             while ((idx = content.indexOf(lowerQuery, idx)) >= 0) {
                 try {
                     Highlighter.HighlightPainter painter = (count == currentMatch) ? CURRENT_PAINTER : HIGHLIGHT_PAINTER;
-                    textArea.getHighlighter().addHighlight(idx, idx + query.length(), painter);
+                    Object tag = textArea.getHighlighter().addHighlight(idx, idx + query.length(), painter);
+                    searchHighlightTags.add(tag);
                 } catch (BadLocationException ignored) {
                 }
                 idx += query.length();
@@ -620,6 +936,14 @@ public class JsonComparePanel extends JPanel {
                 int pos = matchPositions.get(currentMatch);
                 textArea.setCaretPosition(pos);
             }
+        }
+
+        private void removeSearchHighlights() {
+            Highlighter h = textArea.getHighlighter();
+            for (Object tag : searchHighlightTags) {
+                h.removeHighlight(tag);
+            }
+            searchHighlightTags.clear();
         }
 
         private void updateMatchLabel() {
@@ -638,6 +962,26 @@ public class JsonComparePanel extends JPanel {
 
         void clearSearch() {
             searchField.setText("");
+        }
+
+        void clearDiffHighlights() {
+            Highlighter h = textArea.getHighlighter();
+            for (Object tag : diffHighlightTags) {
+                h.removeHighlight(tag);
+            }
+            diffHighlightTags.clear();
+        }
+
+        void applyDiffHighlights(List<int[]> ranges) {
+            clearDiffHighlights();
+            Highlighter h = textArea.getHighlighter();
+            for (int[] range : ranges) {
+                try {
+                    Object tag = h.addHighlight(range[0], range[1], DIFF_PAINTER);
+                    diffHighlightTags.add(tag);
+                } catch (BadLocationException ignored) {
+                }
+            }
         }
 
         JTextArea getTextArea() {
@@ -659,27 +1003,33 @@ public class JsonComparePanel extends JPanel {
         @Override
         protected void paintComponent(Graphics g) {
             Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setColor(getBackground());
-            g2.fillRoundRect(0, 0, getWidth(), getHeight(), ARC, ARC);
-            super.paintComponent(g2);
-            if (getText().isEmpty()) {
-                g2.setColor(new JBColor(new Color(0xAA, 0xAA, 0xAA), new Color(0x88, 0x88, 0x88)));
-                g2.setFont(getFont().deriveFont(Font.PLAIN));
-                Insets insets = getInsets();
-                g2.drawString(placeholder, insets.left, getHeight() / 2 + g2.getFontMetrics().getAscent() / 2 - 1);
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(getBackground());
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), ARC, ARC);
+                super.paintComponent(g2);
+                if (getText().isEmpty()) {
+                    g2.setColor(new JBColor(new Color(0xAA, 0xAA, 0xAA), new Color(0x88, 0x88, 0x88)));
+                    g2.setFont(getFont().deriveFont(Font.PLAIN));
+                    Insets insets = getInsets();
+                    g2.drawString(placeholder, insets.left, getHeight() / 2 + g2.getFontMetrics().getAscent() / 2 - 1);
+                }
+            } finally {
+                g2.dispose();
             }
-            g2.dispose();
         }
 
         @Override
         protected void paintBorder(Graphics g) {
             Graphics2D g2 = (Graphics2D) g.create();
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g2.setColor(JBColor.border());
-            g2.setStroke(new BasicStroke(2f));
-            g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, ARC, ARC);
-            g2.dispose();
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setColor(JBColor.border());
+                g2.setStroke(new BasicStroke(2f));
+                g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, ARC, ARC);
+            } finally {
+                g2.dispose();
+            }
         }
     }
 
@@ -719,20 +1069,20 @@ public class JsonComparePanel extends JPanel {
             int totalLines = textArea.getLineCount();
             if (totalLines == 0) return;
 
-            FontMetrics fm = textArea.getFontMetrics(textArea.getFont());
-            int lineHeight = fm.getHeight();
-            if (lineHeight == 0) return;
+            FontMetrics fm = g2.getFontMetrics();
+            int ascent = fm.getAscent();
 
-            Rectangle visible = textArea.getVisibleRect();
-            int firstLine = Math.max(1, visible.y / lineHeight + 1);
-            int contentHeight = Math.max(visible.height, textArea.getHeight());
-            int lastLine = Math.min(totalLines, (visible.y + contentHeight) / lineHeight + 1);
-
-            for (int line = firstLine; line <= lastLine; line++) {
-                String num = String.valueOf(line);
-                int y = (line - 1) * lineHeight + lineHeight - fm.getDescent();
-                int x = getWidth() - PAD_RIGHT - g2.getFontMetrics().stringWidth(num);
-                g2.drawString(num, x, y);
+            for (int line = 0; line < totalLines; line++) {
+                try {
+                    int lineStart = textArea.getLineStartOffset(line);
+                    java.awt.geom.Rectangle2D r = textArea.modelToView2D(lineStart);
+                    if (r == null) continue;
+                    int y = (int) r.getY() + ascent;
+                    String num = String.valueOf(line + 1);
+                    int x = getWidth() - PAD_RIGHT - fm.stringWidth(num);
+                    g2.drawString(num, x, y);
+                } catch (javax.swing.text.BadLocationException ignored) {
+                }
             }
         }
 

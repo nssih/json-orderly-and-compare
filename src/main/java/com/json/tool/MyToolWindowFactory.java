@@ -25,8 +25,7 @@ public class MyToolWindowFactory implements ToolWindowFactory {
         Content content = ContentFactory.getInstance().createContent(panel, null, false);
         toolWindow.getContentManager().addContent(content);
         toolWindow.setShowStripeButton(true);
-
-        SwingUtilities.invokeLater(() -> panel.focusJsonInput1());
+        panel.focusJsonInput1();
     }
 
     public static class HideOnStartup implements StartupActivity.DumbAware {

@@ -16,6 +16,9 @@ public class JsonParser {
         private int pos;
         private int line;
         private int col;
+        private int depth;
+
+        private static final int MAX_DEPTH = 500;
 
         Parser(String input, boolean lenient) {
             this.input = input;
@@ -23,6 +26,7 @@ public class JsonParser {
             this.pos = 0;
             this.line = 1;
             this.col = 1;
+            this.depth = 0;
         }
 
         JsonElement parse() {
@@ -64,6 +68,8 @@ public class JsonParser {
         }
 
         private JsonObject parseObject() {
+            if (++depth > MAX_DEPTH) throw error("JSON nesting too deep (max " + MAX_DEPTH + " levels)");
+            try {
             expect('{');
             JsonObject obj = new JsonObject();
             skipWhitespaceAndComments();
@@ -101,7 +107,7 @@ public class JsonParser {
                         throw error("Unexpected end of input after ','", afterCommaLine, afterCommaCol);
                     }
                     char nextChar = input.charAt(pos);
-                    if (nextChar != '{' && nextChar != '[' && nextChar != '"' && nextChar != '-' && 
+                    if (nextChar != '{' && nextChar != '[' && nextChar != '"' && nextChar != '-' &&
                             !(nextChar >= '0' && nextChar <= '9') && nextChar != 't' && nextChar != 'f' && nextChar != 'n' &&
                             !(lenient && (nextChar == '\'' || isIdentStart(nextChar)))) {
                         throw error("Expected string key after ','", afterCommaLine, afterCommaCol);
@@ -113,9 +119,12 @@ public class JsonParser {
                     throw error("Expected ',' or '}'");
                 }
             }
+            } finally { depth--; }
         }
 
         private JsonArray parseArray() {
+            if (++depth > MAX_DEPTH) throw error("JSON nesting too deep (max " + MAX_DEPTH + " levels)");
+            try {
             expect('[');
             JsonArray arr = new JsonArray();
             skipWhitespaceAndComments();
@@ -140,7 +149,7 @@ public class JsonParser {
                         throw error("Unexpected end of input after ','", afterCommaLine, afterCommaCol);
                     }
                     char nextChar = input.charAt(pos);
-                    if (nextChar != '{' && nextChar != '[' && nextChar != '"' && nextChar != '-' && 
+                    if (nextChar != '{' && nextChar != '[' && nextChar != '"' && nextChar != '-' &&
                             !(nextChar >= '0' && nextChar <= '9') && nextChar != 't' && nextChar != 'f' && nextChar != 'n' &&
                             !(lenient && (nextChar == '\'' || isIdentStart(nextChar)))) {
                         throw error("Expected value after ','", afterCommaLine, afterCommaCol);
@@ -152,6 +161,7 @@ public class JsonParser {
                     throw error("Expected ',' or ']'");
                 }
             }
+            } finally { depth--; }
         }
 
         private JsonPrimitive parseString() {
